@@ -27,6 +27,10 @@ def _default_command_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, check=False, capture_output=True, text=True)
 
 
+class CookiesRequiredError(RuntimeError):
+    """Raised when a URL task runs without a valid cookies.txt while required."""
+
+
 class UrlHandler(BaseHandler):
     """Download audio & metadata via yt-dlp into local workdir, then transcribe."""
 
@@ -43,12 +47,24 @@ class UrlHandler(BaseHandler):
             self._transcriber = WhisperTranscriber(config.whisper)
         return self._transcriber
 
+    def _resolve_cookies_for_task(self, config: Config) -> Path | None:
+        cookies_path = config.resolve_cookies_path()
+        if config.ytdlp.require_cookies and cookies_path is None:
+            raise CookiesRequiredError(config.missing_cookies_message())
+        return cookies_path
+
     def _build_ytdlp_command(
         self,
         url: str,
         output_template: Path,
         config: Config,
+        cookies_path: Path | None = None,
     ) -> list[str]:
+        resolved_cookies = (
+            cookies_path
+            if cookies_path is not None
+            else self._resolve_cookies_for_task(config)
+        )
         cmd = [
             "yt-dlp",
             "--no-playlist",
@@ -61,10 +77,9 @@ class UrlHandler(BaseHandler):
             "-o",
             str(output_template),
         ]
-        cookies_path = config.resolve_cookies_path()
-        if cookies_path is not None:
-            cmd.extend(["--cookies", str(cookies_path)])
-            logger.info("Using yt-dlp cookies file: %s", cookies_path)
+        if resolved_cookies is not None:
+            cmd.extend(["--cookies", str(resolved_cookies)])
+            logger.info("Using yt-dlp cookies file: %s", resolved_cookies)
         if config.ytdlp.extra_args:
             cmd.extend(str(a) for a in config.ytdlp.extra_args)
         cmd.append(url)
@@ -106,11 +121,16 @@ class UrlHandler(BaseHandler):
         if not task.source_url:
             raise ValueError(f"URL task {task.task_id} is missing source_url.")
 
+        # Validate cookies before doing any local work or invoking yt-dlp/Whisper.
+        cookies_path = self._resolve_cookies_for_task(config)
+
         task_workdir = workdir / task.task_id
         task_workdir.mkdir(parents=True, exist_ok=True)
         output_template = task_workdir / "media.%(ext)s"
 
-        cmd = self._build_ytdlp_command(task.source_url, output_template, config)
+        cmd = self._build_ytdlp_command(
+            task.source_url, output_template, config, cookies_path=cookies_path
+        )
         logger.info("Downloading audio via yt-dlp for %s", task.source_url)
         proc = self._run(cmd)
         if proc.returncode != 0:

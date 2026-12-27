@@ -29,6 +29,9 @@ def test_init_workspace_creates_layout_and_preserves_customizations(tmp_path: Pa
 
     cfg_file = root / "config" / "config.yaml"
     assert cfg_file.is_file()
+    assert (root / "config" / "cookies.txt.example").is_file()
+    # Must NOT create a fake cookies.txt that would bypass validation
+    assert not (root / "config" / "cookies.txt").exists()
     assert (root / "config" / "prompts" / "video.md").is_file()
     assert (root / "config" / "prompts" / "paper.md").is_file()
     assert (root / "config" / "prompts" / "default.md").is_file()
@@ -92,8 +95,12 @@ def test_inspect_inbox_capabilities_matrix(tmp_path: Path) -> None:
     assert info_empty["needs_whisper"] is False
     assert info_empty["needs_ytdlp"] is False
     assert info_empty["needs_mineru"] is False
+    assert info_empty["cookies_valid"] is False
+    assert info_empty["cookies_path"] == str(root_empty / "config" / "cookies.txt")
+    assert info_empty["require_cookies"] is True
+    assert info_empty["warnings"] == []
 
-    # PDF only
+    # PDF only (no cookies.txt -> still no warning)
     root_pdf = init_workspace(tmp_path / "pdf_only")
     (root_pdf / "inbox" / "paper.pdf").write_bytes(b"%PDF")
     info_pdf = inspect_inbox(root_pdf)
@@ -101,8 +108,10 @@ def test_inspect_inbox_capabilities_matrix(tmp_path: Path) -> None:
     assert info_pdf["needs_mineru"] is True
     assert info_pdf["needs_whisper"] is False
     assert info_pdf["needs_ytdlp"] is False
+    assert info_pdf["cookies_valid"] is False
+    assert info_pdf["warnings"] == []
 
-    # Media only
+    # Media only (no cookies.txt -> still no warning)
     root_media = init_workspace(tmp_path / "media_only")
     (root_media / "inbox" / "clip.mp4").write_bytes(b"mp4")
     info_media = inspect_inbox(root_media)
@@ -110,8 +119,10 @@ def test_inspect_inbox_capabilities_matrix(tmp_path: Path) -> None:
     assert info_media["needs_whisper"] is True
     assert info_media["needs_ytdlp"] is False
     assert info_media["needs_mineru"] is False
+    assert info_media["cookies_valid"] is False
+    assert info_media["warnings"] == []
 
-    # URL only
+    # URL only without cookies.txt -> cookies_valid=False and warning populated
     root_url = init_workspace(tmp_path / "url_only")
     (root_url / "inbox" / "links.txt").write_text("https://youtu.be/abc\n", encoding="utf-8")
     info_url = inspect_inbox(root_url)
@@ -119,6 +130,25 @@ def test_inspect_inbox_capabilities_matrix(tmp_path: Path) -> None:
     assert info_url["needs_whisper"] is True
     assert info_url["needs_ytdlp"] is True
     assert info_url["needs_mineru"] is False
+    assert info_url["cookies_valid"] is False
+    assert len(info_url["warnings"]) == 1
+    assert "cookies.txt" in info_url["warnings"][0]
+
+    # Comments-only cookies.txt is still invalid
+    cookies_file = root_url / "config" / "cookies.txt"
+    cookies_file.write_text("# Netscape HTTP Cookie File\n# empty\n", encoding="utf-8")
+    info_url_comments = inspect_inbox(root_url)
+    assert info_url_comments["cookies_valid"] is False
+    assert len(info_url_comments["warnings"]) == 1
+
+    # Valid cookies.txt clears warnings and sets cookies_valid=True
+    cookies_file.write_text(
+        "# Netscape HTTP Cookie File\n.bilibili.com\tTRUE\t/\tFALSE\t0\tSESSDATA\tok\n",
+        encoding="utf-8",
+    )
+    info_url_valid = inspect_inbox(root_url)
+    assert info_url_valid["cookies_valid"] is True
+    assert info_url_valid["warnings"] == []
 
 
 def test_recover_stale_processing_tasks(tmp_path: Path) -> None:

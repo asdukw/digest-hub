@@ -8,11 +8,13 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
+import pytest
+
 from digest_hub.config import WhisperConfig, load_config
 from digest_hub.handlers.base import Task, TaskType
 from digest_hub.handlers.media import MediaHandler
 from digest_hub.handlers.pdf import PdfHandler
-from digest_hub.handlers.url import UrlHandler
+from digest_hub.handlers.url import CookiesRequiredError, UrlHandler
 from digest_hub.handlers.whisper_utils import (
     WhisperTranscriber,
     format_timestamp,
@@ -160,6 +162,84 @@ def test_url_handler_cookies_workdir_and_chapters(tmp_path: Path) -> None:
     assert "[01:01:01] 最后一个小时的总结。" in result.raw_markdown
 
 
+def test_url_handler_fails_fast_when_cookies_missing_or_empty(tmp_path: Path) -> None:
+    root = init_workspace(tmp_path / "drive")
+    workdir = tmp_path / "local_work"
+    outbox_dir = root / "outbox" / "2026-12-27_bili"
+    outbox_dir.mkdir(parents=True)
+
+    cfg = load_config(drive_root=root, env={})
+    assert cfg.ytdlp.require_cookies is True
+    assert not cfg.has_valid_cookies()
+
+    called = False
+
+    def should_not_run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        nonlocal called
+        called = True
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    handler = UrlHandler(command_runner=should_not_run)
+    task = Task(
+        task_id="url-bili-missing",
+        task_type=TaskType.URL,
+        slug="bili-missing",
+        title="https://www.bilibili.com/video/BV1missing",
+        fingerprint="123456abcdef",
+        source_url="https://www.bilibili.com/video/BV1missing",
+    )
+
+    # 1. Missing cookies.txt
+    with pytest.raises(CookiesRequiredError) as exc_info:
+        handler.handle(task, workdir, outbox_dir, cfg)
+    assert not called
+    assert "cookies.txt" in str(exc_info.value)
+    assert "Netscape" in str(exc_info.value)
+
+    # 2. Empty / comments-only cookies.txt
+    cookies = root / "config" / "cookies.txt"
+    cookies.write_text("# Netscape HTTP Cookie File\n# only comments\n\n", encoding="utf-8")
+    with pytest.raises(CookiesRequiredError) as exc_empty:
+        handler.handle(task, workdir, outbox_dir, cfg)
+    assert not called
+    assert "empty or contains only comments" in str(exc_empty.value)
+
+
+def test_url_handler_allows_bypass_when_require_cookies_false(tmp_path: Path) -> None:
+    root = init_workspace(tmp_path / "drive")
+    workdir = tmp_path / "local_work"
+    outbox_dir = root / "outbox" / "2026-12-27_yt"
+    outbox_dir.mkdir(parents=True)
+
+    cfg = load_config(drive_root=root, env={"YTDLP_REQUIRE_COOKIES": "false"})
+    recorded_cmds: list[list[str]] = []
+
+    def fake_ytdlp(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        recorded_cmds.append(cmd)
+        target_dir = Path(cmd[cmd.index("-o") + 1]).parent
+        (target_dir / "media.m4a").write_bytes(b"fake-m4a")
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    fake_model = _FakeWhisperModel()
+    transcriber = WhisperTranscriber(
+        cfg.whisper, model_factory=lambda m, d, c: fake_model, cuda_available=False
+    )
+    handler = UrlHandler(transcriber=transcriber, command_runner=fake_ytdlp)
+    task = Task(
+        task_id="url-yt-bypass",
+        task_type=TaskType.URL,
+        slug="yt-bypass",
+        title="https://youtu.be/bypass",
+        fingerprint="998877665544",
+        source_url="https://youtu.be/bypass",
+    )
+
+    res = handler.handle(task, workdir, outbox_dir, cfg)
+    assert len(recorded_cmds) == 1
+    assert "--cookies" not in recorded_cmds[0]
+    assert res.source_type == "url"
+
+
 def test_media_handler_stages_locally_and_runs_ffmpeg(tmp_path: Path) -> None:
     root = init_workspace(tmp_path / "drive")
     workdir = tmp_path / "local_work"
@@ -171,6 +251,7 @@ def test_media_handler_stages_locally_and_runs_ffmpeg(tmp_path: Path) -> None:
     source_video.write_bytes(b"fake-mp4-data")
 
     cfg = load_config(drive_root=root, env={})
+    assert not cfg.has_valid_cookies()
     recorded_cmds: list[list[str]] = []
 
     def fake_ffmpeg(cmd: list[str]) -> subprocess.CompletedProcess[str]:
@@ -221,6 +302,7 @@ def test_pdf_handler_mineru_assets_and_relative_link_rewrite(tmp_path: Path) -> 
     source_pdf.write_bytes(b"%PDF-1.7 mock")
 
     cfg = load_config(drive_root=root, env={"MINERU_BACKEND": "pipeline"})
+    assert not cfg.has_valid_cookies()
     recorded_cmds: list[list[str]] = []
 
     def fake_mineru(cmd: list[str]) -> subprocess.CompletedProcess[str]:

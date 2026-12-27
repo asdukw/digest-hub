@@ -14,11 +14,14 @@ def test_load_config_defaults_without_files_or_env(tmp_path: Path) -> None:
     assert cfg.whisper.device == "auto"
     assert cfg.whisper.compute_type == "auto"
     assert cfg.mineru.backend == "pipeline"
+    assert cfg.ytdlp.require_cookies is True
     assert cfg.llm.enabled is True
     assert cfg.llm.gemini_api_key is None
     assert cfg.llm.openai_api_key is None
     assert cfg.notify.webhook_url is None
+    assert cfg.configured_cookies_path() == tmp_path / "config" / "cookies.txt"
     assert cfg.resolve_cookies_path() is None
+    assert cfg.has_valid_cookies() is False
 
 
 def test_load_config_yaml_and_env_overrides(tmp_path: Path) -> None:
@@ -71,15 +74,50 @@ def test_resolve_cookies_path(tmp_path: Path) -> None:
     cookies = cfg_dir / "cookies.txt"
 
     cfg = load_config(drive_root=tmp_path, env={})
+    assert cfg.ytdlp.require_cookies is True
     assert cfg.resolve_cookies_path() is None
+    assert cfg.has_valid_cookies() is False
+    msg_missing = cfg.missing_cookies_message()
+    assert "Netscape" in msg_missing
+    assert str(cookies) in msg_missing
 
-    # Empty cookies file should be ignored
+    # Empty cookies file should be rejected
     cookies.write_text("", encoding="utf-8")
     assert cfg.resolve_cookies_path() is None
+    assert cfg.has_valid_cookies() is False
 
-    # Non-empty cookies file should be returned
+    # Whitespace and comments-only cookies file should be rejected
+    cookies.write_text(
+        "# Netscape HTTP Cookie File\n\n# Exported cookies placeholder\n   \n",
+        encoding="utf-8",
+    )
+    assert cfg.resolve_cookies_path() is None
+    assert cfg.has_valid_cookies() is False
+    assert "empty or contains only comments" in cfg.missing_cookies_message()
+
+    # Netscape #HttpOnly_ cookie entry counts as valid
+    cookies.write_text(
+        "# Netscape HTTP Cookie File\n"
+        "#HttpOnly_.bilibili.com\tTRUE\t/\tTRUE\t1799999999\tSESSDATA\tabc123\n",
+        encoding="utf-8",
+    )
+    assert cfg.resolve_cookies_path() == cookies
+    assert cfg.has_valid_cookies() is True
+
+    # Standard Netscape cookie entry should be returned
     cookies.write_text("# Netscape HTTP Cookie File\n.bilibili.com\tTRUE\t/\n", encoding="utf-8")
     assert cfg.resolve_cookies_path() == cookies
+    assert cfg.has_valid_cookies() is True
+
+    # YTDLP_COOKIES & YTDLP_REQUIRE_COOKIES env overrides
+    alt_cookies = tmp_path / "custom_cookies.txt"
+    alt_cookies.write_text(".youtube.com\tTRUE\t/\tFALSE\t0\tSID\txyz\n", encoding="utf-8")
+    cfg_env = load_config(
+        drive_root=tmp_path,
+        env={"YTDLP_COOKIES": str(alt_cookies), "YTDLP_REQUIRE_COOKIES": "false"},
+    )
+    assert cfg_env.ytdlp.require_cookies is False
+    assert cfg_env.resolve_cookies_path() == alt_cookies
 
 
 def test_resolve_prompt_template_override_and_builtin(tmp_path: Path) -> None:

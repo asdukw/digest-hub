@@ -13,7 +13,13 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
-from digest_hub.config import DEFAULT_CONFIG_YAML, load_builtin_prompts
+from digest_hub.config import (
+    Config,
+    DEFAULT_CONFIG_YAML,
+    DEFAULT_COOKIES_EXAMPLE,
+    load_builtin_prompts,
+    load_config,
+)
 from digest_hub.handlers.base import Task, TaskType
 
 logger = logging.getLogger(__name__)
@@ -125,6 +131,10 @@ def init_workspace(root: Path | str) -> Path:
     config_file = root_path / "config" / "config.yaml"
     if not config_file.exists():
         config_file.write_text(DEFAULT_CONFIG_YAML, encoding="utf-8")
+
+    cookies_example = root_path / "config" / "cookies.txt.example"
+    if not cookies_example.exists():
+        cookies_example.write_text(DEFAULT_COOKIES_EXAMPLE, encoding="utf-8")
 
     prompts_dir = root_path / "config" / "prompts"
     for filename, content in load_builtin_prompts().items():
@@ -583,9 +593,11 @@ def fail_task(
 def inspect_inbox(
     root: Path | str,
     stale_after_seconds: float = 1800.0,
+    config: Config | None = None,
 ) -> dict[str, Any]:
     """Inspect inbox/ and stale processing/ tasks to report counts and needed capabilities."""
     root_path = Path(root)
+    cfg = config if config is not None else load_config(drive_root=root_path)
     tasks = discover_tasks(root_path)
 
     counts = {"url": 0, "media": 0, "pdf": 0}
@@ -614,6 +626,21 @@ def inspect_inbox(
                 counts[t] += 1
 
     total = counts["url"] + counts["media"] + counts["pdf"]
+    configured_cookies = cfg.configured_cookies_path()
+    cookies_path = str(configured_cookies) if configured_cookies is not None else None
+    cookies_valid = cfg.has_valid_cookies()
+    require_cookies = bool(cfg.ytdlp.require_cookies)
+
+    warnings: list[str] = []
+    if counts["url"] > 0 and not cookies_valid:
+        if require_cookies:
+            warnings.append(cfg.missing_cookies_message())
+        else:
+            warnings.append(
+                f"cookies.txt is missing or empty at {cookies_path or 'config/cookies.txt'}; "
+                "Bilibili / YouTube URL downloads may fail without Netscape-format cookies."
+            )
+
     return {
         "root": str(root_path),
         "total_tasks": total,
@@ -622,6 +649,10 @@ def inspect_inbox(
         "needs_whisper": (counts["url"] + counts["media"]) > 0,
         "needs_ytdlp": counts["url"] > 0,
         "needs_mineru": counts["pdf"] > 0,
+        "cookies_path": cookies_path,
+        "cookies_valid": cookies_valid,
+        "require_cookies": require_cookies,
+        "warnings": warnings,
         "tasks": [
             {
                 "task_id": t.task_id,

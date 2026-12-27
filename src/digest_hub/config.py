@@ -29,7 +29,10 @@ mineru:
   extra_args: []
 
 ytdlp:
+  # Required for Bilibili / YouTube URL tasks to avoid anti-bot checks.
+  # Export Netscape-format cookies.txt from your browser and place at <drive_root>/config/cookies.txt.
   cookies_file: config/cookies.txt
+  require_cookies: true
   audio_format: m4a
   extra_args: []
 
@@ -55,6 +58,25 @@ pipeline:
 """
 
 
+DEFAULT_COOKIES_EXAMPLE = """\
+# Netscape HTTP Cookie File
+# Guide/example only — place your real exported file at: <drive_root>/config/cookies.txt
+#
+# Bilibili / YouTube URL tasks require a valid Netscape-format cookies.txt
+# (ytdlp.require_cookies: true by default). Local media and PDF tasks do NOT need cookies.txt.
+#
+# How to export Netscape-format cookies.txt:
+#   1. Sign in to Bilibili / YouTube in Chrome, Edge, or Firefox.
+#   2. Export cookies in Netscape format using an extension such as "Get cookies.txt LOCALLY"
+#      (or run: yt-dlp --cookies-from-browser chrome --cookies cookies.txt --skip-download <url>).
+#   3. Upload the non-empty cookies.txt to Google Drive at: config/cookies.txt
+#   4. Never commit cookies.txt to Git.
+#
+# Example entry (tab-separated):
+# .bilibili.com\tTRUE\t/\tFALSE\t1799999999\tSESSDATA\t<your_cookie_value>
+"""
+
+
 @dataclass
 class WhisperConfig:
     model: str = "large-v3-turbo"
@@ -76,6 +98,7 @@ class MineruConfig:
 @dataclass
 class YtdlpConfig:
     cookies_file: str = "config/cookies.txt"
+    require_cookies: bool = True
     audio_format: str = "m4a"
     extra_args: list[str] = field(default_factory=list)
 
@@ -106,6 +129,25 @@ class PipelineConfig:
     keep_source_in_done: bool = True
 
 
+def is_valid_cookies_file(path: Path | None) -> bool:
+    """Return True if path exists and contains at least one non-comment cookie entry."""
+    if path is None or not path.is_file():
+        return False
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        # Netscape cookie files use '#' for comments, except '#HttpOnly_' cookie entries.
+        if line.startswith("#") and not line.lower().startswith("#httponly_"):
+            continue
+        return True
+    return False
+
+
 @dataclass
 class Config:
     whisper: WhisperConfig = field(default_factory=WhisperConfig)
@@ -116,16 +158,49 @@ class Config:
     pipeline: PipelineConfig = field(default_factory=PipelineConfig)
     drive_root: Path | None = None
 
-    def resolve_cookies_path(self) -> Path | None:
-        """Return the cookies.txt path if it exists and is non-empty."""
+    def configured_cookies_path(self) -> Path | None:
+        """Return the resolved cookies.txt path even if the file does not exist yet."""
         if not self.ytdlp.cookies_file:
             return None
         candidate = Path(self.ytdlp.cookies_file)
         if not candidate.is_absolute() and self.drive_root is not None:
             candidate = self.drive_root / candidate
-        if candidate.is_file() and candidate.stat().st_size > 0:
+        return candidate
+
+    def resolve_cookies_path(self) -> Path | None:
+        """Return the cookies.txt path if it exists and has valid non-comment entries."""
+        candidate = self.configured_cookies_path()
+        if is_valid_cookies_file(candidate):
             return candidate
         return None
+
+    def has_valid_cookies(self) -> bool:
+        """Return True if the configured cookies.txt exists and has valid cookie entries."""
+        return self.resolve_cookies_path() is not None
+
+    def missing_cookies_message(self) -> str:
+        """Return a clear, actionable error explaining how to provide Netscape cookies.txt."""
+        expected = self.configured_cookies_path()
+        default_display = (
+            str(self.drive_root / "config" / "cookies.txt")
+            if self.drive_root is not None
+            else "<drive_root>/config/cookies.txt"
+        )
+        target_display = str(expected) if expected is not None else default_display
+        if expected is not None and expected.is_file():
+            reason = f"Cookies file exists at {target_display}, but is empty or contains only comments."
+        else:
+            reason = f"Required cookies.txt was not found at {target_display}."
+        return (
+            f"{reason} "
+            "Bilibili / YouTube URL tasks require a valid Netscape-format cookies.txt to avoid anti-bot blocks. "
+            "Export cookies.txt in Netscape format from your browser (e.g. 'Get cookies.txt LOCALLY' extension "
+            "or `yt-dlp --cookies-from-browser chrome --cookies cookies.txt`) and place it at "
+            f"{target_display} (or set YTDLP_COOKIES). "
+            "Local media and PDF tasks do not require cookies.txt. "
+            "To bypass this check intentionally, set `ytdlp.require_cookies: false` in config/config.yaml "
+            "or `YTDLP_REQUIRE_COOKIES=false`."
+        )
 
 
 def _parse_bool(value: str | bool | None, default: bool) -> bool:
@@ -205,6 +280,13 @@ def load_config(
     # yt-dlp env overrides
     if val := _non_empty(env_map.get("YTDLP_COOKIES")):
         cfg.ytdlp.cookies_file = val
+    if (
+        "YTDLP_REQUIRE_COOKIES" in env_map
+        and _non_empty(env_map.get("YTDLP_REQUIRE_COOKIES")) is not None
+    ):
+        cfg.ytdlp.require_cookies = _parse_bool(
+            env_map.get("YTDLP_REQUIRE_COOKIES"), cfg.ytdlp.require_cookies
+        )
 
     # LLM env overrides
     if "LLM_ENABLED" in env_map and _non_empty(env_map.get("LLM_ENABLED")) is not None:
@@ -234,6 +316,7 @@ def load_config(
     # Coerce numeric / boolean fields in case YAML supplied strings
     cfg.whisper.beam_size = int(cfg.whisper.beam_size)
     cfg.whisper.vad_filter = _parse_bool(cfg.whisper.vad_filter, True)
+    cfg.ytdlp.require_cookies = _parse_bool(cfg.ytdlp.require_cookies, True)
     cfg.llm.enabled = _parse_bool(cfg.llm.enabled, True)
     cfg.llm.max_chars_per_call = int(cfg.llm.max_chars_per_call)
     cfg.llm.temperature = float(cfg.llm.temperature)

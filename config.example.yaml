@@ -1,4 +1,4 @@
-# digest-hub configuration
+# digest-hub configuration (https://github.com/asdukw/digest-hub)
 # Copy to <drive_root>/config/config.yaml (created automatically by `digest-worker init`).
 # Environment variables (and Colab Secrets) override values defined here.
 
@@ -17,7 +17,11 @@ mineru:
   extra_args: []
 
 ytdlp:
+  # Required (必填) for Bilibili / YouTube URL tasks to avoid anti-bot / 412 checks.
+  # Export Netscape-format cookies.txt from your browser and upload to <drive_root>/config/cookies.txt
+  # (or override via YTDLP_COOKIES). Local media and PDF tasks do not require cookies.txt.
   cookies_file: config/cookies.txt
+  require_cookies: true  # Set false (or YTDLP_REQUIRE_COOKIES=false) only to bypass check intentionally
   audio_format: m4a
   extra_args: []
 

@@ -26,10 +26,16 @@ def test_notebook_structure_and_four_cells() -> None:
 
     c1, c2, c3, c4 = (_cell_source(c) for c in cells)
 
-    # Cell 1: Mount Drive, #@param fields, safe Colab Secrets, cache env vars
+    # Every cell must be valid Python syntax
+    for idx, src in enumerate((c1, c2, c3, c4), start=1):
+        compile(src, f"worker.ipynb#cell-{idx}", "exec")
+
+    # Cell 1: Mount Drive, #@param fields, live REPO_URL, safe Colab Secrets, cache env vars
     assert "#@param" in c1
     assert "DRIVE_ROOT" in c1
     assert "REPO_URL" in c1
+    assert "https://github.com/asdukw/digest-hub.git" in c1
+    assert "YOUR_USERNAME" not in c1
     assert "REPO_BRANCH" in c1
     assert "AUTO_UNASSIGN = True" in c1
     assert "drive.mount" in c1
@@ -38,12 +44,15 @@ def test_notebook_structure_and_four_cells() -> None:
     assert "TORCH_HOME" in c1
     assert "XDG_CACHE_HOME" in c1
 
-    # Cell 2: Clone/pull, uv install, init + inspect --json, conditional GPU deps
+    # Cell 2: Clone/pull, uv install, init + inspect --json, cookies guard, conditional GPU deps
     assert "git" in c2
     assert "uv" in c2
     assert "digest-worker" in c2
     assert "init" in c2
     assert "inspect" in c2 and "--json" in c2
+    assert "cookies_valid" in c2
+    assert c2.index("cookies_valid") < c2.index("faster-whisper")
+    assert "AUTO_UNASSIGN" in c2
     assert "needs_whisper" in c2
     assert "needs_mineru" in c2
     assert "faster-whisper" in c2

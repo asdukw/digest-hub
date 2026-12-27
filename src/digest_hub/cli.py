@@ -84,7 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "inspect":
         cfg = load_config(drive_root=root)
         stale_seconds = cfg.pipeline.stale_processing_minutes * 60.0
-        info = inspect_inbox(root, stale_after_seconds=stale_seconds)
+        info = inspect_inbox(root, stale_after_seconds=stale_seconds, config=cfg)
         if args.as_json:
             print(json.dumps(info, ensure_ascii=False, indent=2))
         else:
@@ -99,6 +99,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"Capabilities needed: whisper={info['needs_whisper']}, "
                 f"yt-dlp={info['needs_ytdlp']}, mineru={info['needs_mineru']}"
             )
+            cookies_status = "valid" if info["cookies_valid"] else "missing/empty"
+            print(
+                f"Cookies: {cookies_status} ({info['cookies_path'] or 'unconfigured'}, "
+                f"required_for_url={info['require_cookies']})"
+            )
+            for warning in info["warnings"]:
+                print(f"WARNING: {warning}")
             for item in info["tasks"]:
                 print(f"  - [{item['task_type']}] {item['title']}")
         return 0

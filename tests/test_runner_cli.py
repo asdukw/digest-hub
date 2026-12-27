@@ -10,6 +10,7 @@ import httpx
 from digest_hub.cli import main as cli_main
 from digest_hub.config import Config, load_config
 from digest_hub.handlers.base import BaseHandler, DigestResult, Task, TaskType
+from digest_hub.handlers.url import UrlHandler
 from digest_hub.runner import run_batch
 from digest_hub.state import init_workspace
 from digest_hub.summarizer import Summarizer
@@ -167,6 +168,21 @@ def test_cli_init_inspect_json_and_dry_run(tmp_path: Path, capsys) -> None:
     assert data["needs_mineru"] is True
     assert data["needs_whisper"] is True
     assert data["needs_ytdlp"] is True
+    assert data["cookies_path"] == str(root / "config" / "cookies.txt")
+    assert data["cookies_valid"] is False
+    assert data["require_cookies"] is True
+    assert len(data["warnings"]) == 1
+    assert "cookies.txt" in data["warnings"][0]
+
+    # Once valid cookies.txt is provided, inspect reports cookies_valid=True and no warnings
+    (root / "config" / "cookies.txt").write_text(
+        "# Netscape HTTP Cookie File\n.bilibili.com\tTRUE\t/\tFALSE\t0\tSESSDATA\tabc\n",
+        encoding="utf-8",
+    )
+    assert cli_main(["inspect", "--root", str(root), "--json"]) == 0
+    data_valid = json.loads(capsys.readouterr().out)
+    assert data_valid["cookies_valid"] is True
+    assert data_valid["warnings"] == []
 
     assert cli_main(["run", "--root", str(root), "--dry-run", "--no-llm"]) == 0
     dry_out = capsys.readouterr().out
@@ -175,3 +191,57 @@ def test_cli_init_inspect_json_and_dry_run(tmp_path: Path, capsys) -> None:
     # Dry-run must leave inbox untouched
     assert (root / "inbox" / "demo.pdf").is_file()
     assert (root / "inbox" / "links.txt").is_file()
+
+
+def test_runner_url_fails_without_cookies_while_local_media_and_pdf_succeed(tmp_path: Path) -> None:
+    root = init_workspace(tmp_path / "drive")
+    workdir = tmp_path / "scratch"
+
+    (root / "inbox" / "paper1.pdf").write_bytes(b"%PDF")
+    (root / "inbox" / "lec1.mp4").write_bytes(b"mp4")
+    (root / "inbox" / "bili.txt").write_text(
+        "https://www.bilibili.com/video/BV1test\n",
+        encoding="utf-8",
+    )
+
+    ytdlp_called = False
+
+    def fail_if_called(cmd: list[str]):
+        nonlocal ytdlp_called
+        ytdlp_called = True
+        raise AssertionError("yt-dlp should never be invoked when cookies.txt is missing")
+
+    cfg = load_config(drive_root=root, env={})
+    assert cfg.ytdlp.require_cookies is True
+    assert not cfg.has_valid_cookies()
+
+    summary = run_batch(
+        drive_root=root,
+        workdir=workdir,
+        config=cfg,
+        handlers={
+            TaskType.PDF: _StubPdfHandler(),
+            TaskType.MEDIA: _StubMediaHandler(),
+            TaskType.URL: UrlHandler(command_runner=fail_if_called),
+        },
+    )
+
+    assert not ytdlp_called
+    assert summary.total == 3
+    assert summary.succeeded == 2
+    assert summary.failed == 1
+
+    # Local PDF and media succeeded without cookies.txt
+    outbox_types = {
+        json.loads((d / "meta.json").read_text(encoding="utf-8"))["task_type"]
+        for d in (root / "outbox").iterdir()
+        if d.is_dir()
+    }
+    assert outbox_types == {"pdf", "media"}
+
+    # URL task failed cleanly with actionable cookies.txt instructions
+    failed_dirs = [d for d in (root / "failed").iterdir() if d.is_dir()]
+    assert len(failed_dirs) == 1
+    error_log = (failed_dirs[0] / "error.log").read_text(encoding="utf-8")
+    assert "cookies.txt" in error_log
+    assert "Netscape" in error_log
