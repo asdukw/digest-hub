@@ -1,0 +1,42 @@
+# digest-hub configuration
+# Copy to <drive_root>/config/config.yaml (created automatically by `digest-worker init`).
+# Environment variables (and Colab Secrets) override values defined here.
+
+whisper:
+  model: large-v3-turbo
+  device: auto           # auto | cuda | cpu
+  compute_type: auto     # auto | float16 | int8 | int8_float16 | float32
+  language: null         # null for auto-detect, or e.g. zh / en
+  beam_size: 5
+  vad_filter: true
+
+mineru:
+  backend: pipeline      # pipeline | vlm-transformers | vlm-sglang-engine (per MinerU version)
+  method: auto           # auto | txt | ocr
+  lang: null             # null for default, or e.g. ch / en
+  extra_args: []
+
+ytdlp:
+  cookies_file: config/cookies.txt
+  audio_format: m4a
+  extra_args: []
+
+llm:
+  # Works cleanly with zero API keys: when no matching key is set,
+  # note.md is skipped and raw.md is still produced without errors.
+  enabled: true
+  provider: auto         # auto | gemini | openai
+  model: null            # null uses provider default (gemini-2.5-flash / gpt-4o-mini)
+  openai_base_url: https://api.openai.com/v1
+  max_chars_per_call: 24000
+  temperature: 0.2
+  timeout_seconds: 120.0
+
+notify:
+  webhook_url: null      # Or set NOTIFY_WEBHOOK env var / Colab Secret
+  style: auto            # auto | json | bark
+  timeout_seconds: 15.0
+
+pipeline:
+  stale_processing_minutes: 30.0
+  keep_source_in_done: true
